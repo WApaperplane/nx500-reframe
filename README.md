@@ -82,6 +82,7 @@ Night-v4 参数、LUT 日志和 V-Log 共存方案来自 Metel 作者的贡献�
 | 十一档画面向导 LUT | 设置 → 画面向导 LUT 覆盖，随后从画面向导或 Fn 选色 | [画面向导 LUT](docs/picture-wizard-lut.md) |
 | 主体识别对焦 | Fn 右下角或主菜单 → 主体识别对焦 | [八种模式与识别数据](docs/subject-recognition.md) |
 | 区域识别对焦 | AF 区 → 区域识别 → 按上键选择目标。移动选区可按位置区分对象，缩小选区可提高小目标识别率 | [操作与图示](docs/region-af.md) · [区域菜单源码](src/components/native-menu/region.h) |
+| Night-v4 高感色度降噪 | MENU → 自定义设置 →「杂点减少」下一项，默认关闭 | [使用说明](docs/release-v174.md#night-v4-高感彩色降噪) · [菜单开关](src/components/native-menu/night.h) · [降噪参数](src/components/picture-wizard/p7_nr_v4.py) |
 | 2.4／5 GHz 无线相簿 | 设置 → 无线相簿，手机或电脑浏览器下载 | [无线相簿](docs/wireless-gallery.md) |
 | 2560 × 1440 视频 | 短片尺寸，PAL 25p／NTSC 30p | [2.5K 视频](docs/video-2k5.md) |
 | 无镜头释放 | 设置中打开，适合无电子触点的转接镜头 | [无镜头释放](docs/lensless-release.md) |
