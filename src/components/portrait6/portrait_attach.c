@@ -54,7 +54,14 @@ int nxl_direction(void){return pose_code-1;}
 void nxl_sample_direction(int enabled)
 {
     int v=enabled && pose_verified ? ((int (*)(bool))0x1d1184)(false) : 0;
-    if(v<1 || v>4){pose_code=pose_candidate=0;pose_votes=0;return;}
+    static unsigned gaps;
+    if(v<1 || v>4){
+        if(enabled && pose_code && (__atomic_load_n(&selected,__ATOMIC_ACQUIRE)&16) && gaps<3){
+            ++gaps;return;
+        }
+        pose_code=pose_candidate=0;pose_votes=gaps=0;return;
+    }
+    gaps=0;
     if(!pose_code)pose_code=v;
     if(v!=pose_candidate){pose_candidate=v;pose_votes=1;}
     else if(pose_votes<2 && ++pose_votes==2)pose_code=v;
@@ -78,7 +85,7 @@ static void status(const char *message)
 
 void portrait_progress(const char *message)
 {
-    int mode=__atomic_load_n(&selected,__ATOMIC_ACQUIRE);
+    int mode=__atomic_load_n(&selected,__ATOMIC_ACQUIRE)&15;
     if (focus_is_eye(mode) && !strcmp(message,"ACTIVE") &&
         !(__atomic_fetch_or(&reported,2,__ATOMIC_ACQ_REL)&2)) {
         status("EYE_PUBLISHED");
@@ -180,9 +187,10 @@ bool portrait_enabled(void)
            *(const volatile uint32_t *)rvf_state==0;
 }
 
+int portrait_region(void){return __atomic_load_n(&selected,__ATOMIC_ACQUIRE)&16;}
 int portrait_mode(void)
 {
-    return __atomic_load_n(&selected,__ATOMIC_ACQUIRE);
+    return __atomic_load_n(&selected,__ATOMIC_ACQUIRE)&15;
 }
 
 bool portrait_eye_enabled(void)
@@ -310,21 +318,29 @@ done:
 
 __attribute__((visibility("default"))) int nx500_portrait6_set_mode(int mode)
 {
-    if ((unsigned)mode>=focus_mode_count)
+    extern int zone_feedback(int);
+    extern int zone_resize(unsigned);
+    if(mode<=-180 && mode>=-192)return zone_resize((unsigned)(-mode-179));
+    if(mode==-171)return zone_feedback(0);
+    if(mode==-172)return zone_feedback(2);
+    int request=mode;mode &= ~16;
+    if ((unsigned)mode>=focus_mode_count || request==16)
         return 0;
-    if (mode==__atomic_load_n(&selected,__ATOMIC_ACQUIRE) && mode!=focus_stock && ready_imports())
+    if (request==__atomic_load_n(&selected,__ATOMIC_ACQUIRE) && mode!=focus_stock && ready_imports())
         return 1;
+    zone_feedback(1);
     if (mode==focus_stock) {
         __atomic_store_n(&selected,0,__ATOMIC_RELEASE);
         bird_invalidate();
         status("DISABLED");
         return 1;
     }
-    if (!phase_is_clear()) {
+    const int warm=(request&16) && portrait_region() && ready_imports();
+    if (!warm && !phase_is_clear()) {
         status("NOT_READY");
         return 0;
     }
-    if (!attach()) {
+    if (!ready_imports() && !attach()) {
         status("BINDING_REJECTED");
         return 0;
     }
@@ -334,7 +350,7 @@ __attribute__((visibility("default"))) int nx500_portrait6_set_mode(int mode)
     }
     bird_invalidate();
     __atomic_store_n(&reported,0,__ATOMIC_RELEASE);
-    status(focus_is_animal(mode)?"ANIMAL_READY":focus_is_wildlife(mode)?"BIRD_READY":mode==focus_yunet_face?"YUNET_FACE_READY":"PORTRAIT6_READY");
-    __atomic_store_n(&selected,mode,__ATOMIC_RELEASE);
+    if(!warm)status(focus_is_animal(mode)?"ANIMAL_READY":focus_is_wildlife(mode)?"BIRD_READY":mode==focus_yunet_face?"YUNET_FACE_READY":"PORTRAIT6_READY");
+    __atomic_store_n(&selected,request,__ATOMIC_RELEASE);
     return 1;
 }

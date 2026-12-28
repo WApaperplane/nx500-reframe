@@ -61,6 +61,38 @@ typedef int (*face_fn)(void *, unsigned char *, int, int, int, int);
 typedef int (*eye_fn)(const unsigned char *, int, int, void *);
 typedef int (*ui_get_fn)(int);
 
+#include "../../../zone.h"
+_Thread_local struct zone_rect zone_roi;
+/* Only the serialized capture producer uses this buffer. */
+static unsigned char canvas[528*352*3/2];
+static _Thread_local int canvas_ready;
+const unsigned char *zone_image(const unsigned char *image){
+    struct zone_rect z=zone_roi,c=zone_canvas(z);
+    if(!z.turn)return image;
+    if(canvas_ready)return canvas;
+    memset(canvas,128,sizeof canvas);
+    const int uv=528*352;
+    for(int y=0;y<z.h;y+=2)for(int x=0;x<z.w;x+=2){
+        int u=c.x+(z.turn==1?z.h-2-y:z.turn==2?z.w-2-x:y);
+        int v=c.y+(z.turn==1?x:z.turn==2?z.h-2-y:z.w-2-x);
+        int i=(y+z.y)*528+x+z.x,j=v*528+u;
+        int a=uv+(y+z.y)/2*528+x+z.x,b=uv+v/2*528+u;
+        canvas[b]=image[a];canvas[b+1]=image[a+1];
+        if(z.turn==1){
+            canvas[j]=image[i+528];canvas[j+1]=image[i];
+            canvas[j+528]=image[i+529];canvas[j+529]=image[i+1];
+        }else if(z.turn==2){
+            canvas[j]=image[i+529];canvas[j+1]=image[i+528];
+            canvas[j+528]=image[i+1];canvas[j+529]=image[i];
+        }else{
+            canvas[j]=image[i+1];canvas[j+1]=image[i+529];
+            canvas[j+528]=image[i];canvas[j+529]=image[i+528];
+        }
+    }
+    canvas_ready=1;return canvas;
+}
+int portrait_region(void);
+int nxl_direction(void);
 bool portrait_enabled(void);
 bool portrait_eye_enabled(void);
 int portrait_mode(void);
@@ -229,6 +261,23 @@ static uint64_t clock_ns(void)
     return (uint64_t)now.tv_sec * 1000000000 + (unsigned)now.tv_nsec;
 }
 
+static unsigned region_seen, region_hit,region_revision,region_processed;
+int zone_feedback(int reset){
+    if(reset==2){
+        __atomic_add_fetch(&region_revision,1,__ATOMIC_RELEASE);
+        return 1;
+    }
+    if(reset){__atomic_store_n(&region_seen,0,__ATOMIC_RELEASE);return 0;}
+    if(__atomic_load_n(&region_processed,__ATOMIC_ACQUIRE)!=__atomic_load_n(&region_revision,__ATOMIC_ACQUIRE))return 0;
+    unsigned t=__atomic_load_n(&region_seen,__ATOMIC_ACQUIRE);
+    if(!t||(unsigned)(clock_ns()/1000000)-t>350)return 0;
+    return __atomic_load_n(&region_hit,__ATOMIC_RELAXED)?2:1;
+}
+int zone_resize(unsigned tag){
+    if(tag<1||tag>13)return 0;
+    __atomic_store_n(&zone_tag,tag,__ATOMIC_RELEASE);
+    return zone_feedback(2);
+}
 static unsigned read_value(const unsigned char *result, unsigned offset)
 {
     unsigned value;
@@ -564,7 +613,7 @@ static void select_eye(void *instance, unsigned char *published, unsigned char *
 #ifdef NXL_PORTRAIT_EYES
     int32_t eye_angle;
     memcpy(&eye_angle, data + FD_ANGLE + main_face * sizeof(eye_angle), sizeof(eye_angle));
-    const bool refine = eye_angle >= -22 && eye_angle <= 22;
+    const bool refine = zone_roi.turn || (eye_angle >= -22 && eye_angle <= 22);
     const bool recent_single = refine && faces == 1 && portrait_was_single && previous_frame &&
                                now >= previous_frame && now-previous_frame <= 125000000ULL &&
                                portrait_same_single_face(track.last_face, face);
@@ -654,7 +703,18 @@ static void select_eye(void *instance, unsigned char *published, unsigned char *
         struct portrait_clock eye_start = nxl_portrait_clock();
 #endif
         if (refine) {
-            measured = portrait_refine_eyes(image, face, points, NULL);
+            if(!zone_roi.turn) measured = portrait_refine_eyes(image, face, points, NULL);
+            else {
+                struct zone_rect z=zone_roi,c=zone_canvas(z);
+                int x=face.x-z.x,y=face.y-z.y,w=face.w,h=face.h;
+                struct eye_box f={c.x+(z.turn==1?z.h-y-h:z.turn==2?z.w-x-w:y),
+                    c.y+(z.turn==1?x:z.turn==2?z.h-y-h:z.w-x-w),z.turn==2?w:h,z.turn==2?h:w};
+                measured=eye_box_in_frame(f,528,352) && portrait_refine_eyes(zone_image(image),f,points,NULL);
+                if(measured)for(int k=0;k<2;k++)if(points[k].valid){
+                    float px=points[k].x+.5f,py=points[k].y+.5f;
+                    zone_inverse(z,&px,&py);points[k].x=(int)px;points[k].y=(int)py;
+                }
+            }
             eye64_calls++;
         } else {
             measured = eye_yunet_landmarks(image, width, height, face, angle, points);
@@ -869,7 +929,15 @@ static void add_auxiliary(unsigned char *data,unsigned char *owner,struct eye_bo
 static bool publish_yunet_faces(struct fd_work_owner *owner, unsigned char *image, bool bird, bool reset, int mode, struct eye_box *parent)
 {
     struct eye_box candidates[FD_FACE_LIMIT];
-    const int count = bird ? bird_frame(image,candidates,reset,mode,parent) : nxl_portrait_face_boxes(candidates);
+    int count = bird ? bird_frame(image,candidates,reset,mode,parent) : nxl_portrait_face_boxes(candidates);
+    if(zone_roi.w){
+        int kept=0;
+        for(int i=0;i<count;i++){
+            struct eye_box b=candidates[i];
+            if(zone_contains(zone_roi,b.x,b.y,b.w,b.h)) candidates[kept++]=b;
+        }
+        count=kept;
+    }
     if (count < 0)
         return false;
 
@@ -1037,7 +1105,19 @@ int portrait_run(void *instance, unsigned char *image, int width, int height, in
     nxl_sample_direction(active && nxl_movie==0);
     static int prior_mode;
     static void *prior_owner;
-    const bool changed = prior_mode != mode || prior_owner != instance;
+    canvas_ready=0;
+    struct zone_rect old_zone=zone_roi;
+    int regional=portrait_region();
+    unsigned rev=__atomic_load_n(&region_revision,__ATOMIC_ACQUIRE);
+    zone_roi=(struct zone_rect){0};
+    if(regional && active && nxl_movie==0){
+        zone_roi=zone_rect_for(ui_get(0xe5),ui_get(0xe6),ui_get(0xe9),nxl_direction());
+    }
+    const bool moved=regional && rev!=__atomic_load_n(&region_processed,__ATOMIC_RELAXED);
+    const bool changed = moved || prior_mode != mode || prior_owner != instance ||
+        memcmp(&old_zone,&zone_roi,sizeof zone_roi)!=0;
+    if(changed){eye_gap.observed_at=0;gap.owner=NULL;}
+    if(regional && nxl_movie!=0)active=false;
     prior_mode = mode;
     prior_owner = instance;
     if (changed)
@@ -1083,7 +1163,7 @@ int portrait_run(void *instance, unsigned char *image, int width, int height, in
 #endif
 #ifdef NXL_PORTRAIT_FACE
     if (active && !bird)
-        nxl_portrait_begin(image, mode == focus_yunet_face);
+        nxl_portrait_begin(image, mode == focus_yunet_face || zone_roi.w);
 #endif
     if(active && bird)yn_animal_scope(image);
     uint64_t before_native=active?clock_ns():0;
@@ -1109,7 +1189,7 @@ int portrait_run(void *instance, unsigned char *image, int width, int height, in
 
     struct eye_box parent={0};
     bool face_published = false;
-    if (active && (bird || mode == focus_yunet_face) && portrait_mode() == mode && normal_face_af() &&
+    if (active && (bird || mode == focus_yunet_face || zone_roi.w) && portrait_mode() == mode && normal_face_af() &&
         selection_enabled(published) && rc >= 0)
         face_published = publish_yunet_faces(&owner, image, bird, changed,mode,&parent);
 
@@ -1122,7 +1202,7 @@ int portrait_run(void *instance, unsigned char *image, int width, int height, in
 #ifdef NXL_PORTRAIT_EYE_GAP
     const bool raw_no_face = active_now && rc >= 0 && read_value(work, FD_COUNT) == 0;
     bool bridged = false;
-    if (raw_no_face && history == FACE_RESTORED && track_owner == instance && eye_gap.observed_at) {
+    if (!zone_roi.w && raw_no_face && history == FACE_RESTORED && track_owner == instance && eye_gap.observed_at) {
         const uint64_t now = clock_ns();
         bridged = hold_eye_gap(&owner, published, image, frame, now);
         if (bridged) note.observed_at = now;
@@ -1130,7 +1210,7 @@ int portrait_run(void *instance, unsigned char *image, int width, int height, in
     if (!bridged)
 #endif
         select_eye(instance, published, work, image, width, height, active_now, mode, rc, history, previous, &note);
-    if (!same_frame(instance, published, frame) ||
+    if (!same_frame(instance, published, frame) || regional!=portrait_region() ||
         (active && (portrait_mode()!=mode || (bird && (!normal_face_af() || !selection_enabled(published)))))) {
         if(bird)bird_dispatch(0);
         discarded_publications++;
@@ -1199,6 +1279,11 @@ int portrait_run(void *instance, unsigned char *image, int width, int height, in
     if (memcmp(published + primary, work + primary, sizeof(struct eye_box)))
         memcpy(published + primary, work + primary, sizeof(struct eye_box));
     __atomic_thread_fence(__ATOMIC_RELEASE);
+    if(active && regional==portrait_region() && portrait_mode()==mode){
+        __atomic_store_n(&region_hit,faces&&work[FD_VALID],__ATOMIC_RELAXED);
+        __atomic_store_n(&region_seen,(unsigned)(clock_ns()/1000000),__ATOMIC_RELEASE);
+        __atomic_store_n(&region_processed,rev,__ATOMIC_RELEASE);
+    }
     private_frames++;
     uint64_t published_at=active?clock_ns():0;
     int extended=0;

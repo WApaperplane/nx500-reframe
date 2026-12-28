@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "../../../zone.h"
 #include "../model_box.h"
 #include "face-bridge.h"
 #include "../../yn_note.h"
@@ -304,11 +305,19 @@ static void store_boxes(const struct portrait_box *candidates, unsigned count)
     for (unsigned i = 0; i < count && i < FACE_CAPACITY; ++i) {
         const struct portrait_box *box = &candidates[i];
         if (!(box->x >= 0 && box->y >= 0 && box->right <= FRAME_WIDTH &&
-              box->bottom <= FRAME_HEIGHT && box->right - box->x >= 18 &&
-              box->bottom - box->y >= 18))
+              box->bottom <= FRAME_HEIGHT && box->right - box->x >= zone_face_min() &&
+              box->bottom - box->y >= zone_face_min()))
             continue;
-        const int x = (int)(box->x + 0.5f), y = (int)(box->y + 0.5f);
-        const int right = (int)(box->right + 0.5f), bottom = (int)(box->bottom + 0.5f);
+        int x = (int)(box->x + 0.5f), y = (int)(box->y + 0.5f);
+        int right = (int)(box->right + 0.5f), bottom = (int)(box->bottom + 0.5f);
+        if(zone_roi.w){
+            if(!zone_contains(zone_roi,x,y,right-x,bottom-y))continue;
+            if(x<zone_roi.x)x=zone_roi.x;
+            if(y<zone_roi.y)y=zone_roi.y;
+            if(right>zone_roi.x+zone_roi.w)right=zone_roi.x+zone_roi.w;
+            if(bottom>zone_roi.y+zone_roi.h)bottom=zone_roi.y+zone_roi.h;
+            if(right-x<zone_face_min()||bottom-y<zone_face_min())continue;
+        }
         scope.boxes[scope.box_count++] = (struct native_box){x, y, right - x, bottom - y};
     }
 }
@@ -593,6 +602,7 @@ __attribute__((noinline)) int portrait_scan(void *pyramid, void *detector, void 
             ++yn_note.skip_local;return 0;
         }
     }
+    if(zone_roi.w && scope.frame && !scope.replace_scan)return 0;
     if (!scope.replace_scan) {
         if (scope.frame && scope.face_only) {
             uintptr_t caller = (uintptr_t)__builtin_return_address(0);

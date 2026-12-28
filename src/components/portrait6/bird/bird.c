@@ -70,7 +70,7 @@ int bird_run(void *ctx,const uint8_t *src,Bird *out,float t,int8_t *raw){
 }
 #ifndef HEAD
 int bird_nv12(void *ctx,const uint8_t *nv,Bird *out,float t,int x,int y,int w,int h){
- if(w<192||h<128||w>528||h>352||x<0||y<0||x>528-w||y>352-h)return -1;
+ if(w<96||h<64||w>528||h>352||x<0||y<0||x>528-w||y>352-h)return -1;
  State *s=ctx;int8_t *d=s->input;
  for(int j=0;j<128;j++){
   const uint8_t *a=nv+(y+(4*j+1)*h/512)*528,*b=nv+(y+(4*j+3)*h/512)*528;
@@ -96,10 +96,10 @@ static inline int offset_xy(int u,int v,int w,int h,int dir,int x,int y){
 }
 int bird_oriented(void *ctx,const uint8_t *nv,Bird *out,float t,int x,int y,int w,int h,int dir){
 #ifdef HEAD
- if((unsigned)dir>3||w<20||h<20||w>528||h>352||x<0||y<0||x>528-w||y>352-h)return -1;
+ if((unsigned)dir>3||w<12||h<12||w>528||h>352||x<0||y<0||x>528-w||y>352-h)return -1;
 #else
  if(!dir)return bird_nv12(ctx,nv,out,t,x,y,w,h);
- if((unsigned)dir>3||w<128||h<128||w>528||h>352||x<0||y<0||x>528-w||y>352-h)return -1;
+ if((unsigned)dir>3||w<((dir&1)?42:96)||h<64||w>528||h>352||x<0||y<0||x>528-w||y>352-h)return -1;
  #endif
  int tw=dir&1?h:w,th=dir&1?w:h;
  State *s=ctx;int8_t *d=s->input;

@@ -6,6 +6,9 @@
 #include <string.h>
 
 #include "model_box.h"
+#ifdef PORTRAIT_FACE_RECALL
+#include "../../zone.h"
+#endif
 #include "search_kernels.h"
 #include "search_weights.h"
 
@@ -280,7 +283,11 @@ static unsigned decode_view(struct portrait_search *work, const int8_t *out[12],
                 .right = clip(ax>bx?ax:bx,AF_WIDTH), .bottom = clip(ay>by?ay:by,AF_HEIGHT),
                 .score = confidence
             };
-            if (result.right - result.x < 18 || result.bottom - result.y < 18)
+            int face_min=18;
+#ifdef PORTRAIT_FACE_RECALL
+            if(check_geometry) face_min=zone_face_min();
+#endif
+            if (result.right - result.x < face_min || result.bottom - result.y < face_min)
                 continue;
             if (check_geometry && !fits_view(&result,view))
                 continue;

@@ -85,6 +85,7 @@ static void *silent_worker(void *opaque)
     for (;;) {
         int request=__atomic_exchange_n(&layout->silent_queued,-1,__ATOMIC_ACQ_REL);
         if (request>=0) {
+            gamma_yield();
             apply_silent(layout,request);
             continue;
         }
@@ -107,12 +108,7 @@ static void queue_silent(struct extension *layout,int request)
     }
     if (__atomic_exchange_n(&layout->silent_busy,1,__ATOMIC_ACQUIRE))
         return;
-    int (*create)(word *,const void *,void *(*)(void *),void *)=(void *)0xacb14;
-    int (*detach)(word)=(void *)0xae77c;
-    word thread;
-    if (create(&thread,0,silent_worker,layout)==0)
-        detach(thread);
-    else {
+    if (!dispatch_job(0,layout,silent_worker,&layout->silent_busy)) {
         struct row *rows=(struct row *)layout->base;
         __atomic_store_n(&rows[25].title,(word)"静音快门 · 操作失败",__ATOMIC_RELEASE);
         __atomic_store_n(&layout->silent_busy,0,__ATOMIC_RELEASE);

@@ -59,6 +59,11 @@ struct extension {
 #endif
 };
 static struct extension *published;
+int night_set(unsigned);
+int gamma_reserved(void);
+void gamma_yield(void);
+#include "defer.h"
+#include "night.h"
 #include "silent_shutter.h"
 enum eye_stage {
     eye_idle, eye_confirmed, eye_dispatch_rejected, eye_thread_failed,
@@ -176,11 +181,15 @@ static void *open_gallery(void *opaque)
     return 0;
 }
 
+static int area_choice=focus_yunet_face,area_on,area_pending;
 static void *apply_eye(void *opaque)
 {
     struct extension *layout=opaque;
+    gamma_yield();
     int previous=__atomic_load_n(&layout->mode,__ATOMIC_ACQUIRE);
     int mode=layout->request>=0 ? layout->request : previous;
+    int transitioning=mode>=16;
+    if(transitioning)mode=mode==16?previous:mode;
     if (mode!=focus_stock && !layout->set_eye)
         layout->set_eye=open_portrait();
     if (mode!=focus_stock && !layout->set_eye)
@@ -189,6 +198,12 @@ static void *apply_eye(void *opaque)
     eye_trace[1]=eye_set_entered;
     if (layout->set_eye && !layout->set_eye(mode)) {
         eye_trace[1]=eye_set_rejected;
+        /* A failed restore of a previous global model must never trap the
+           user in region mode. The stock disable path does not attach. */
+        if(layout->request!=16 || !layout->set_eye(0))goto done;
+    }
+    if(transitioning){
+        __atomic_store_n(&area_pending,layout->request,__ATOMIC_RELEASE);
         goto done;
     }
     if (mode!=previous) {
@@ -215,13 +230,7 @@ static int queue_eye(struct extension *layout,int request)
         return 0;
     layout->request=request;
     eye_trace[1]=eye_confirmed;
-    int (*create)(word *,const void *,void *(*)(void *),void *)=(void *)0xacb14;
-    int (*detach)(word)=(void *)0xae77c;
-    word thread;
-    if (create(&thread,0,apply_eye,layout)==0) {
-        detach(thread);
-        return 1;
-    }
+    if (dispatch_job(1,layout,apply_eye,&layout->eye_busy))return 1;
     eye_trace[1]=eye_thread_failed;
     __atomic_store_n(&layout->eye_busy,0,__ATOMIC_RELEASE);
     return 0;
@@ -237,9 +246,15 @@ static void *apply_lut(void *opaque)
     struct extension *layout=opaque;
     struct row *row=&((struct row *)layout->base)[28];
 #if NX500_CAP_RECONCILE
+    gamma_yield();
+    if(gamma_reserved()){
+        __atomic_store_n(&row->title,(word)"LUT · Metol 占用",__ATOMIC_RELEASE);
+        goto finish_lut;
+    }
+    __atomic_store_n(&row->title,layout->lut.parent.title,__ATOMIC_RELEASE);
     if (layout->lut_restore && layout->lut.mode) {
         if (!layout->lut.set(1)) {
-            (void)layout->lut.set(0);
+            if(gamma_reserved() || !layout->lut.set(0))goto finish_lut;
             if (nx500_pw_update_display(0))
                 nx500_lut_switch_reflect(&layout->lut,0);
         }
@@ -250,6 +265,7 @@ static void *apply_lut(void *opaque)
         __atomic_store_n(&row->children,layout->lut.parent.children,__ATOMIC_RELEASE);
         write_preference(layout->lut.mode,lut_pref,lut_temp);
     }
+finish_lut:
     __atomic_store_n(&layout->lut_busy,0,__ATOMIC_RELEASE);
     return 0;
 }
@@ -262,11 +278,7 @@ static void queue_lut(struct extension *layout,int restore)
 #else
     (void)restore;
 #endif
-    int (*create)(word *,const void *,void *(*)(void *),void *)=(void *)0xacb14;
-    int (*detach)(word)=(void *)0xae77c;
-    word thread;
-    if (!create(&thread,0,apply_lut,layout)) detach(thread);
-    else __atomic_store_n(&layout->lut_busy,0,__ATOMIC_RELEASE);
+    if (!dispatch_job(2,layout,apply_lut,&layout->lut_busy)) __atomic_store_n(&layout->lut_busy,0,__ATOMIC_RELEASE);
 }
 #endif
 
@@ -315,6 +327,7 @@ static void commit(word key, int value, void *opaque)
         return;
     }
     if (key==config_key) {
+        if(layout==published && night_commit(value))return;
         if (value<1 || value>2 || layout!=published || menu_code_level()!=3 ||
             *(const volatile word *)0x534e80!=(word)layout->config ||
             __atomic_exchange_n(&layout->config_busy,1,__ATOMIC_ACQUIRE))
@@ -331,6 +344,8 @@ static void commit(word key, int value, void *opaque)
         return;
     }
     if (key==portrait_key) {
+        if(__atomic_load_n(&area_pending,__ATOMIC_ACQUIRE))return;
+        if(area_on || zone_wanted)return;
         if ((unsigned)value>=focus_mode_count)
             return;
         ++eye_trace[0];
@@ -370,6 +385,7 @@ __attribute__((visibility("default"))) int nx500_install_native_rows(void)
 #if NX500_CAP_RECONCILE
     if (level>=2 && published && canonical->count==target_count && canonical->children==(word)published) {
         if (read_preference(lut_pref,2)) queue_lut(published,1);
+        else if (!gamma_reserved()) ((struct row *)published->base)[28].title=published->lut.parent.title;
         return 0;
     }
 #endif
@@ -458,7 +474,9 @@ __attribute__((visibility("default"))) int nx500_install_native_rows(void)
     layout->silent_last_check=0;
     layout->silent_preferred=(word)saved_silent();
     published=layout;
+    if(level==3)night_install(first,last);
     fn_install();
+    if(fn_hooks_ready)zone_main_init();
     for (struct row *row=first; row<last; ++row) {
         if (row->count==26 && row->children==old) {
             row->children=(word)layout;

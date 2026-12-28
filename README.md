@@ -2,27 +2,29 @@
 
 NX500 Reframe 是基于三星 NX500 原厂 1.12 的固件修改项目。实时 LUT、人眼及鸟类、动物主体识别对焦、双频无线相簿直接写入固件，从机身原生菜单使用。按键、菜单切换和返回取景沿用原厂路径，日常操作保持原厂的响应体验，开关机速度与原厂一致。固件还提供 2.5K 录像、无镜头释放和静音快门。
 
-**V1.70 已发布**。[下载固件](https://github.com/quadrawood/nx500-reframe/releases/tag/v1.70) · [刷机步骤](#下载与使用) · [功能和源码](#功能和源码)
+**V1.74 已发布**。[下载固件](https://github.com/quadrawood/nx500-reframe/releases/tag/v1.74) · [安装步骤](#下载与使用) · [Metol 项目](https://github.com/WApaperplane/NX500-metol) · [V-Log 共存指南](docs/metol-vlog.md)
 
-### V1.70 发布说明
+## V1.74 新功能
 
-- **拍照时可直接选主体。** 原先三档扩展为八项。按 Fn 打开右下角，或进入主菜单「主体识别对焦」，可选原厂人脸、新人脸、左眼、右眼、鸟类、鸟头、动物、动物头。两个入口共用设置，Fn 图标显示当前生效项。原厂关闭、微笑和眨眼仍可选。
-- **人像可以指定对焦眼。** 左右按摄影师看到的画面判断，旧版人眼偏好升级后对应左眼。切换时清除上一侧的跟踪状态。倾斜人脸会做旋转校正，指定眼持续不可见时退回人脸。
-- **减少短暂漏检造成的跳框。** 新人脸加入旋转跟踪和扩大范围补搜。单人脸稳定后，外观与局部细节都能匹配才短时保留对焦区，最多 3 次且不超过 120 毫秒。
-- **鸟类和动物支持头部优先。** 拍照取景时先找主体，再在框内找头。头部不可靠时保留有效主体框。大小框同时显示时只有一个主对焦目标，测光和镜头合焦仍由原厂链路完成。
-- **Wi-Fi 联网校时（ZoneTime 修订版）。** 修复联网后机身显示时间与所选时区不符的问题。连接可上网的 Wi-Fi 后，系统核对两个不同地址的授时结果，按机身所选的 31 档时区之一换算时间。夏令时开关由用户设置，开启后加一小时。读取不到有效设置时跳过写入，校时失败会自动重试。
+- **区域识别对焦。** 在「AF 区 → 区域识别」按上键，从七种目标中选择，触摸或按键移动识别框，拨轮调节 13 档大小。框内没有识别结果时，半按快门使用所选区域的原厂 AF 网格。[区域识别操作与图示](docs/region-af.md)
+- **MF 放大定位。** 选择 5× 或 8× MF 辅助，在普通取景中移动白色四角框，把放大中心放到眼睛、花蕊或文字上。[MF 放大定位](docs/release-v174.md#mf-放大定位)
+- **Night-v4 高感色度降噪。** 「杂点减少」下一行提供独立开关，默认关闭。开启后减少高 ISO 暗部彩噪，并保留原厂亮度降噪表。[开关位置与对拍方法](docs/release-v174.md#night-v4-高感彩色降噪)
+- **日期文件名加入年码。** 在「文件名 → 日期」模式下，新拍照片名称带年份码，并保留四位流水号。[文件名规则](docs/release-v174.md#日期文件名怎么读)
+- **Metol V-Log 共存与 LUT 日志。** 识别 Metol 的切换和占用状态，暂缓可能冲突的操作。LUT 状态日志默认写入内存临时目录，打开调试标记后才同步到 SD 卡。[使用顺序与日志设置](docs/metol-vlog.md)
 
-[联网校时源码](src/components/zone-time/) · [主体识别拍摄指南、实现与数据](docs/subject-recognition.md) 
+Night-v4 参数、LUT 日志和 V-Log 共存方案来自 WApaperplane 的贡献。V1.74 增加了机内降噪开关与菜单等待，并对 LUT 写入再次检查占用。[PR #1](https://github.com/quadrawood/nx500-reframe/pull/1) · [完整版本说明](docs/release-v174.md)
 
+## 更新记录
 
-[V1.58 新增功能与修复说明](https://github.com/quadrawood/nx500-reframe/releases/tag/v1.58) · [原厂设置保存与读取](https://github.com/quadrawood/nx500-reframe/blob/v1.58/docs/settings-backup.md)
+- [V1.70 ZoneTime 更新说明](https://github.com/quadrawood/nx500-reframe/releases/tag/v1.70)
+- [V1.58 更新说明](https://github.com/quadrawood/nx500-reframe/releases/tag/v1.58)
 
 ## 实机演示
 
 | 实时 LUT | YuNet 人脸与人眼对焦 | 双频无线相簿 |
 | :--- | :--- | :--- |
 | <img src="docs/media/lut-live.jpg" width="248" alt="在 NX500 画面向导中实时预览 LUT"> | <img src="docs/media/yunet-eye.jpg" width="248" alt="NX500 取景画面上的 YuNet 人眼对焦框"> | <img src="docs/media/gallery-band.jpg" width="248" alt="NX500 无线相簿的 5 GHz 与 2.4 GHz 选项"> |
-| 在画面向导里切换十一档风格，取景时就能看到变化。 | 图为早期人眼演示。V1.70 可指定画面左眼或右眼。 | 手机扫码连相机热点，用浏览器浏览并下载 SD 卡里的原图。 |
+| 在画面向导里切换十一档风格，取景时就能看到变化。 | 图为早期人眼演示。当前版本可指定画面左眼或右眼。 | 手机扫码连相机热点，用浏览器浏览并下载 SD 卡里的原图。 |
 
 <details>
 <summary>实时 LUT · 开启覆盖与取景预览</summary>
@@ -63,7 +65,7 @@ NX500 Reframe 是基于三星 NX500 原厂 1.12 的固件修改项目。实时 L
 
 ## 下载与使用
 
-1. 从 [V1.70 GitHub Release](https://github.com/quadrawood/nx500-reframe/releases/tag/v1.70) 下载 `NX500-Reframe-V1.70-CN.zip`。
+1. 从 [V1.74 GitHub Release](https://github.com/quadrawood/nx500-reframe/releases/tag/v1.74) 下载 `NX500-Reframe-V1.74-CN-Release.zip`。
 2. 解压后，只将 `nx500.bin` 放到 SD 卡根目录。使用电量充足的 NX500，进入机身固件更新流程并等待完成。
 3. 更新完成后从卡上移走 `nx500.bin`，再正常重启检查取景、菜单、LUT 和拍摄。
 
@@ -86,7 +88,7 @@ NX500 Reframe 是基于三星 NX500 原厂 1.12 的固件修改项目。实时 L
 | 保存与读取原厂设置 | 设置 → 配置管理，备份到 SD 卡或读取后重启 | [操作步骤与源码](docs/settings-backup.md) |
 | 快启后的原生菜单 | MENU 与快启保存页同步 | [原生菜单与快启](docs/native-menu-fast-start.md) |
 
-[`src/` 构建说明](src/README.md)给出从三星原厂 1.12 复现 V1.70 整包的命令，也支持修改源码、重编 ARM 组件并生成候选固件。[源码和开发工具](src/) · [许可](LICENSE) · [第三方资源来源](NOTICE.md)
+[`src/` 构建说明](src/README.md)给出从三星原厂 1.12 复现 V1.74 整包的命令，也支持修改源码、重编 ARM 组件并生成候选固件。[源码和开发工具](src/) · [许可](LICENSE) · [第三方资源来源](NOTICE.md)
 
 ## 添加新功能的实现方式
 

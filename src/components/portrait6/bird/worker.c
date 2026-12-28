@@ -3,6 +3,7 @@
  * No pointer into a camera-owned object crosses the handoff.
  */
 #define _GNU_SOURCE
+#include "../../zone.h"
 #include <dlfcn.h>
 #include <pthread.h>
 #include <semaphore.h>
@@ -58,13 +59,18 @@ static Box convert(Bird,Box);
 static Box unproject(Bird p,Box r,int nx,int ny);
 static int wants_head(int mode){return mode==focus_bird_head||mode==focus_animal_head;}
 /* One crop per snapshot. The worker never reads the callback's tracker state. */
+/* Sensor coordinates, before rotation. These two heights occur only in
+ * the small regional crops. Never access callback TLS on the worker. */
+static int body_min_side(void){
+ return job.roi.h<=80?12:job.roi.h<=112?16:20;
+}
 static void refine_job(void){
  job.head_index=-1;
  if(!wants_head(job.mode)||job.n<=0)return;
  for(int i=0;i<job.n;i++){
   if(job.kind==0 && job.out[i].score<.56f)break;
   Box b=convert(job.out[i],job.roi);
-  if(b.w<20||b.h<20||!eye_box_in_frame(b,W,H))continue;
+  if(b.w<body_min_side()||b.h<body_min_side()||!eye_box_in_frame(b,W,H))continue;
   Bird p[32];
   int animal=job.mode==focus_animal_head;
   int n=(animal?animalhead_oriented:birdhead_oriented)(arena,snapshot,p,animal?.10f:.11f,b.x,b.y,b.w,b.h,job.dir);
@@ -92,7 +98,7 @@ static void *worker(void *unused){
  }
 }
 void bird_invalidate(void){__atomic_add_fetch(&epoch,1,__ATOMIC_ACQ_REL);}
-int bird_start(void){
+static int init_worker(void){
  int expected=0;
  if(!__atomic_compare_exchange_n(&started,&expected,-1,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))return expected==1;
  if(bird_bytes()>(int)sizeof arena||animal_bytes()>(int)sizeof arena||
@@ -104,12 +110,22 @@ int bird_start(void){
  int (*init)(sem_t*,int,unsigned)=dlsym(p,"sem_init");
  waiter=dlsym(p,"sem_wait");post=dlsym(p,"sem_post");
  pthread_t id;
- if(!create||!detach||!init||!waiter||!post||init(&wake,0,0)||create(&id,NULL,worker,NULL))return 0;
+ int (*destroy)(sem_t*)=dlsym(p,"sem_destroy");
+ if(!create||!detach||!init||!waiter||!post||init(&wake,0,0)){dlclose(p);return 0;}
+ if(create(&id,NULL,worker,NULL)){
+  if(destroy)destroy(&wake);
+  dlclose(p);return 0;
+ }
  detach(id);
  __atomic_store_n(&started,1,__ATOMIC_RELEASE);
  return 1;
 }
 /* Zero-mean luma distance on a 12x12 inner grid. Reject low contrast and stale patches. */
+int bird_start(void){
+ int ok=init_worker();
+ if(!ok)__atomic_store_n(&started,0,__ATOMIC_RELEASE);
+ return ok;
+}
 static int patch(const uint8_t *img,Box b,uint8_t *ref,int set){
  int err=0,sum=0,peak=0,low=255,delta[L*L],k=0;
  for(int j=0;j<L;j++){
@@ -378,8 +394,9 @@ static void accept(const uint8_t *img,unsigned now,int rescue){
  yn_note.reject=job.n?7:6;
  for(int i=0;i<(rescue?1:job.n);i++){
   Box b=convert(job.out[i],job.roi);
+  if(!zone_contains(zone_roi,b.x,b.y,b.w,b.h))continue;
   int weak=job.kind==0 && job.out[i].score<.56f;
-  if(b.w<20||b.h<20||!eye_box_in_frame(b,W,H))continue;
+  if(b.w<body_min_side()||b.h<body_min_side()||!eye_box_in_frame(b,W,H))continue;
   /* A low score can propose a crop but can never reach AF unverified. */
   if(weak && ((int32_t)(now-tr.weak_after)<0 || (b.w>60 && b.h>60) ||
       b.w>((job.dir&1)?116:174) || b.h>((job.dir&1)?174:116)))continue;
@@ -414,7 +431,7 @@ static void accept(const uint8_t *img,unsigned now,int rescue){
   if(!tr.confirmed||job.out[i].score<.60f||!similar(job.anchor,b))tr.quiet=0;
   else if(tr.quiet && still_since)still_box=b;
   if(job.cost<=125 && (int32_t)(now-tr.slow_until)>=0)
-   tr.next=tr.confirmed?job.stamp+(tr.fast?110:tr.quiet>=5&&(!wants_head(job.mode)||(fine.locked&&job.head_index==i))?220:150):now;
+   tr.next=zone_roi.w?(tr.confirmed?job.stamp+(tr.quiet>=5?115:85):now):tr.confirmed?job.stamp+(tr.fast?110:tr.quiet>=5&&(!wants_head(job.mode)||(fine.locked&&job.head_index==i))?220:150):now;
   return;
  }
  if(rescue)return;
@@ -535,7 +552,8 @@ int bird_frame(const uint8_t *img,Box *box,int reset,int mode,Box *parent){
  if(!tr.quiet||!tr.valid)still_since=0;
  if((int32_t)(now-tr.next)>=0 && __atomic_load_n(&state,__ATOMIC_ACQUIRE)==FREE){
   int kind=0,dir=preferred;
-  if(!tr.valid && !tr.recover && hint>=0){
+  if(zone_roi.w)dir=zone_roi.turn;
+  else if(!tr.valid && !tr.recover && hint>=0){
    unsigned idx=tr.turn++;
    dir=hint;
    if(idx%6==3){
@@ -549,7 +567,19 @@ int bird_frame(const uint8_t *img,Box *box,int reset,int mode,Box *parent){
    if(slot==1||slot==5)kind=1;
   }
   Box r=dir&1?(Box){120,0,288,352}:(Box){0,0,W,H};
-  if(tr.valid||tr.recover){
+  if(zone_roi.w){
+   r=(Box){zone_roi.x,zone_roi.y,zone_roi.w,zone_roi.h};
+   if(dir&1){
+    int w=(r.h*2/3)&~1;
+    unsigned phase=tr.valid?0:tr.turn++%6;
+    if((tr.valid && tr.b.w<w*2/3 && tr.b.h<r.h*4/5) || (phase&1)){
+     int x=tr.valid?tr.b.x+(tr.b.w-w)/2+lim(tr.dx,-16,16):
+        r.x+(phase==3?0:phase==5?r.w-w:(r.w-w)/2);
+     r.x=lim(x,r.x,r.x+r.w-w)&~1;r.w=w;
+    }
+   }
+   kind=tr.valid?2:0;tr.recover=0;
+  }else if(tr.valid||tr.recover){
    int small=tr.b.w<140&&tr.b.h<100;
    int w=(dir&1)?(small?200:288):(small?300:432);
    int h=(dir&1)?(small?300:352):(small?200:288);
@@ -564,8 +594,20 @@ int bird_frame(const uint8_t *img,Box *box,int reset,int mode,Box *parent){
   yn_note.next_id=job.id;yn_note.queued=kind+1;
   job.anchor=tr.b;job.mode=mode;job.dir=dir;
   job.gen=gen;job.stamp=now;job.roi=r;job.kind=kind;
-  memcpy(snapshot,img,sizeof snapshot);
+  if(zone_roi.w){
+   /* Both unproject() passes are clipped to their crop. Copy only rows
+      sampled by the body, head and template paths, retaining NV12 stride. */
+   for(int y=0;y<r.h;y++){
+    int k=(r.y+y)*W+r.x;
+    memcpy(snapshot+k,img+k,r.w);
+   }
+   for(int y=0;y<r.h/2;y++){
+    int k=(H+r.y/2+y)*W+r.x;
+    memcpy(snapshot+k,img+k,r.w);
+   }
+  }else memcpy(snapshot,img,sizeof snapshot);
   unsigned gap=tr.valid?(tr.fast?110:tr.quiet>=5&&(!wants_head(mode)||fine.locked)?220:150):(tr.turn>=12?275:160);
+  if(zone_roi.w)gap=tr.valid&&tr.quiet>=5?115:85;
   if(tr.fast)--tr.fast;
   if((int32_t)(now-tr.slow_until)<0)gap=300;
   tr.next=now+gap;
@@ -573,6 +615,7 @@ int bird_frame(const uint8_t *img,Box *box,int reset,int mode,Box *parent){
  }
  yn_note.quiet=tr.quiet;
  if(!tr.confirmed||!tr.valid||tr.gen!=__atomic_load_n(&epoch,__ATOMIC_ACQUIRE))return 0;
+ if(!zone_contains(zone_roi,tr.b.x,tr.b.y,tr.b.w,tr.b.h)){lose_body(now);return 0;}
  *box=tr.b;
  if(wants_head(mode)&&fine.valid&&fine.locked&&inside(fine.b,tr.b)){
   *parent=tr.b;*box=fine.b;

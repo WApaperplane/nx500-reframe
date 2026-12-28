@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 #pragma once
+#include "../../../zone.h"
 
 #include "../../tracking/luma_match.h"
 
@@ -24,7 +25,7 @@ extern _Thread_local int nxl_movie;
 static _Thread_local struct {
     struct face_template recent;
     uint64_t last_good;
-    unsigned streak,misses;
+    unsigned streak,misses,vertical_phase;
     bool bridging;
     struct face_template entries[FACE_TEMPLATE_LIMIT];
     unsigned count;
@@ -130,6 +131,7 @@ static void clear_face_filter(void)
     face_filter.retry_confirmed = false;
     face_filter.verified_at = 0;
     face_filter.next_search = 0;
+    face_filter.vertical_phase=0;
     face_filter.cursor = (struct face_search_cursor){0};
     face_filter.turn = portrait_upright;
     face_filter.local_lost = false;
@@ -160,7 +162,7 @@ static struct native_box stable_face_box(struct native_box before, struct native
     const int top = stable_edge(before.y, measured.y, limit);
     const int right = stable_edge(before.x + before.width, measured.x + measured.width, limit);
     const int bottom = stable_edge(before.y + before.height, measured.y + measured.height, limit);
-    if (right-left < 18 || bottom-top < 18)
+    if (right-left < zone_face_min() || bottom-top < zone_face_min())
         return measured;
     return (struct native_box){left, top, right-left, bottom-top};
 }
@@ -365,7 +367,7 @@ static void prepare_face_frame(const uint8_t *frame)
     const bool shifted=hint>=0 && !carried && !face_filter.count && light &&
         face_filter.cursor.hint_code!=(unsigned)hint+1 && now>=face_filter.last_search_end+24000000;
     const bool due = now >= face_filter.next_search || reacquire || shifted;
-    if (face_filter.roll.active && carried) {
+    if (!zone_roi.w && face_filter.roll.active && carried) {
         face_filter.streak=0;
         face_filter.lost_previous=false;
         if (due) verify_roll(frame,now,tracked[0]);
@@ -376,7 +378,7 @@ static void prepare_face_frame(const uint8_t *frame)
     const uint64_t deadline = face_filter.next_search;
     /* A spare callback can preview the next window without moving the deadline
      * on a miss. Two lost callbacks debounce a tracked face. */
-    const bool advance = nxl_movie!=1 && !due && !carried && now>=face_filter.cooldown_until && face_filter.fast_used < SEARCH_FAST_LIMIT &&
+    const bool advance = !zone_roi.w && nxl_movie!=1 && !due && !carried && now>=face_filter.cooldown_until && face_filter.fast_used < SEARCH_FAST_LIMIT &&
         (face_filter.count ? face_filter.lost_previous : face_filter.cursor.discovery_attempts < SEARCH_FAST_DISCOVERY_LIMIT) &&
         deadline!=face_filter.peeked_deadline && deadline-now>=face_filter.last_search_cost &&
         face_filter.last_search_end && now >= face_filter.last_search_end &&
@@ -400,7 +402,7 @@ static void prepare_face_frame(const uint8_t *frame)
         if (reacquire) targeted=true;
         struct eye_box anchor={0};
         enum portrait_turn predicted=face_filter.turn;
-        const bool rolled=!carried && face_filter.count==1 &&
+        const bool rolled=!zone_roi.w && !carried && face_filter.count==1 &&
             rotated_anchor(frame,&face_filter.entries[0],face_filter.turn,&anchor,&predicted);
         /* After a missed verification with live optical support, reuse the
          * last successful scale/phase at the next scheduled opportunity.
@@ -413,7 +415,10 @@ static void prepare_face_frame(const uint8_t *frame)
             tracked[0].width <= 80 && tracked[0].height <= 80;
         const bool settled=face_filter.roll.settled && carried==1 && face_filter.count==1 &&
             abs(face_filter.entries[0].dx)<=2 && abs(face_filter.entries[0].dy)<=2;
-        if (settled) {
+        if (zone_roi.w) {
+            targeted=false;
+            search=(struct oriented_view){{zone_roi.x,zone_roi.y,zone_roi.w,zone_roi.h},zone_roi.turn};
+        } else if (settled) {
             targeted=true;
             anchor=as_eye_box(tracked[0]);
             search=(struct oriented_view){face_filter.confirmed_view,face_filter.turn};
@@ -436,7 +441,40 @@ static void prepare_face_frame(const uint8_t *frame)
             search=next_discovery(carried!=0);
         }
         start_search(targeted?2:1,search.view,search.turn,advance);
-        const unsigned found = portrait_search_checked(model,frame,&search.view,boxes,search.turn);
+        unsigned found;
+        if(zone_roi.turn){
+            struct zone_rect c=zone_canvas(zone_roi);
+            int width=c.h*3/2;
+            struct portrait_view v={(528-width)/2,c.y,width,c.h};
+            /* One pass per deadline. Cover the complete ROI first, then
+               sample upright detail without moving the displayed frame. */
+            if(zone_roi.turn&1){
+                int h=(c.w*4/5)&~3, w=h*3/2;
+                unsigned phase=carried?0:face_filter.vertical_phase++%6;
+                if((carried && tracked[0].width<h*2/3 && tracked[0].height<c.w*2/3) || (phase&1)){
+                    int offset=phase==3?0:phase==5?c.h-h:(c.h-h)/2;
+                    if(carried){
+                        int cx=tracked[0].x+tracked[0].width/2-zone_roi.x;
+                        offset=(zone_roi.turn==1?cx:c.h-cx)-h/2;
+                        if(offset<0)offset=0;
+                        if(offset>c.h-h)offset=c.h-h;
+                    }
+                    v=(struct portrait_view){(528-w)/2,c.y+(offset&~1),w,h};
+                }
+            }
+            found=portrait_search_checked(model,zone_image(frame),&v,boxes,portrait_upright);
+            unsigned n=0;
+            for(unsigned k=0;k<found;k++){
+                struct portrait_box b=boxes[k];
+                zone_inverse(zone_roi,&b.x,&b.y);zone_inverse(zone_roi,&b.right,&b.bottom);
+                if(b.x>b.right){float t=b.x;b.x=b.right;b.right=t;}
+                if(b.y>b.bottom){float t=b.y;b.y=b.bottom;b.bottom=t;}
+                if(!zone_contains(zone_roi,b.x,b.y,b.right-b.x,b.bottom-b.y))continue;
+                for(int p=0;p<4;p+=2)zone_inverse(zone_roi,b.eyes+p,b.eyes+p+1);
+                boxes[n++]=b;
+            }
+            found=n;
+        }else found = portrait_search_checked(model,frame,&search.view,boxes,search.turn);
         stop_search(found,boxes);
         const bool strict_search = advance || (!face_filter.count && saved.discovery_attempts >= 4 && saved.discovery_attempts < 18);
         unsigned kept = 0;
@@ -492,6 +530,10 @@ static void prepare_face_frame(const uint8_t *frame)
                 } else if (carried>1) {
                     interval=105000000;
                 }
+            }
+            if(zone_roi.w && elapsed<40000000 && now>=face_filter.cooldown_until){
+                interval=(scope.fresh||carried)?38000000:16000000;
+                if(elapsed>24000000)interval=46000000;
             }
             const uint64_t scheduled = advance ? deadline : now;
             face_filter.next_search = scheduled + interval + (elapsed < 120000000 ? elapsed : 120000000);

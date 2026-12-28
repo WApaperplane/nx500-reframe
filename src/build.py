@@ -48,11 +48,18 @@ def build_lut(args):
     from build_cap147 import build_library, build_p7
 
     with tempfile.TemporaryDirectory(prefix="nx500-stock-", dir=args.out) as directory:
-        source = firmware_file(args.factory, Path(directory))
+        scratch = Path(directory)
+        source = firmware_file(args.factory, scratch)
         _, parts = read_image(source, "1.12", STOCK_SHA)
-        _, p7 = build_p7(args.out, parts[5]["data"], args.zig)
-    if hashlib.sha256(p7).hexdigest() != P7_SHA:
-        print("P7 differs from the published image. Output is for offline development.")
+        # Generate the LUT resident signature header from the factory tables.
+        build_p7(args.out, parts[5]["data"], args.zig)
+        p7 = getattr(args, "release_p7", None)
+        if p7 is None:
+            _, release_parts = release_image(source, scratch / "release.bin", tool(args.zstd))
+            p7 = release_parts[5]["data"]
+        if hashlib.sha256(p7).hexdigest() != P7_SHA:
+            raise ValueError("Unexpected V1.74 P7 partition")
+        (args.out / "p7.147.bin").write_bytes(p7)
     library = build_library(args.out, args.zig)
     source = SOURCES / "picture-wizard/probe_cap147_boot.c"
     subprocess.run([args.zig, "cc", "-target", "arm-linux.3.5-musleabi", "-mcpu=cortex_a9",
@@ -124,7 +131,7 @@ def build_candidate(args):
             out = scratch / name
             out.mkdir()
             COMPONENTS[name](SimpleNamespace(factory=factory, zig=zig, stock_libs=stock_libs,
-                                             out=out, camera=camera))
+                                             out=out, camera=camera, release_p7=base[1][5]["data"]))
             if name == "lut":
                 p7 = (out / "p7.147.bin").read_bytes()
                 replacements.update({NATIVE: out / Path(NATIVE).name, "/usr/lib/nx-menu.so": out / Path(NATIVE).name})
@@ -185,8 +192,10 @@ def main():
         part.add_argument("--zig", type=Path, required=True)
         part.add_argument("--out", type=Path, required=True)
         part.add_argument("--factory" if target == "lut" else "--stock-libs", type=Path, required=True)
+        if target == "lut":
+            part.add_argument("--zstd", default="zstd")
         if target == "gallery":
-            part.add_argument("--camera", type=Path, required=True, help="di-camera-app from the V1.70 image")
+            part.add_argument("--camera", type=Path, required=True, help="di-camera-app from the V1.74 image")
     args = parser.parse_args()
     if args.target == "firmware":
         build_firmware(args)

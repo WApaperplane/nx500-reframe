@@ -1,4 +1,4 @@
-"""Rebuild the V1.70 subject recognition library using an NX500 1.12 library directory."""
+"""Rebuild the clean 0.4.1 eye library using an NX500 1.12 library directory."""
 
 import argparse
 import os
