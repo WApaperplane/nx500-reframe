@@ -12,7 +12,7 @@ NX500 Reframe 是基于三星 NX500 原厂 1.12 的固件修改项目。实时 L
 - **日期文件名加入年码。** 为避免跨年照片在月日和流水号相同时重名，「文件名 → 日期」模式下会把年码写入新照片的文件名，并保留四位流水号。[文件名规则](docs/release-v174.md#日期文件名怎么读)
 - **Metol V-Log 共存与 LUT 日志。** 为让 Reframe 与 Metol V-Log 兼容使用，机身识别 Metol 的切换和占用状态，暂缓可能冲突的菜单与 LUT 操作。LUT 状态日志默认写入内存，减少 SD 卡零散写入，设调试标记后才同步到卡上。[使用顺序与日志设置](docs/metol-vlog.md)
 
-Night-v4 参数、LUT 日志和 V-Log 共存方案来自 WApaperplane 的贡献。V1.74 增加了机内降噪开关与菜单等待，并对 LUT 写入再次检查占用。[PR #1](https://github.com/quadrawood/nx500-reframe/pull/1) · [完整版本说明](docs/release-v174.md)
+Night-v4 参数、LUT 日志和 V-Log 共存方案来自 Metel 作者的贡献。V1.74 增加了机内降噪开关与菜单等待，并对 LUT 写入再次检查占用。[PR #1](https://github.com/quadrawood/nx500-reframe/pull/1) · [完整版本说明](docs/release-v174.md)
 
 ## 更新记录
 
